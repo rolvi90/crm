@@ -278,6 +278,16 @@ td{padding:10px 14px;font-size:13px;white-space:nowrap}
 </div>
 
 <!-- MODAL NUEVO -->
+<div id="gate" style="display:none;position:fixed;inset:0;z-index:9999;background:#F4F6F9;align-items:center;justify-content:center;padding:20px">
+  <form onsubmit="submitGate(event)" autocomplete="on" style="background:#fff;border:1px solid #E5E7EB;border-radius:14px;padding:26px;max-width:340px;width:100%">
+    <div style="font-weight:700;font-size:18px;margin-bottom:6px">CRM PROFIT</div>
+    <label for="gate-key" style="display:block;font-size:14px;color:#6B7280;margin-bottom:14px">Escribe tu clave. Solo se pide una vez en este equipo.</label>
+    <input type="text" name="username" value="crm-profit" autocomplete="username" style="display:none">
+    <input id="gate-key" type="password" autocomplete="current-password" style="width:100%;box-sizing:border-box;padding:12px;font-size:16px;border:1px solid #E5E7EB;border-radius:10px">
+    <div id="gate-msg" role="alert" style="min-height:20px;font-size:13px;color:#DC2626;margin:8px 0"></div>
+    <button id="gate-btn" type="submit" style="width:100%;padding:12px;font-size:16px;font-weight:600;color:#fff;background:#0090B0;border:0;border-radius:10px">Entrar</button>
+  </form>
+</div>
 <div class="mo" id="modal-n">
   <div class="modal">
     <div class="mh">
@@ -370,8 +380,7 @@ const FUENTES=['LinkedIn','Referido','WhatsApp','Instagram','Cold Call','Evento'
 
 // ── CONFIG DE SINCRONIZACIÓN (mismo backend de Google Sheets que v3) ──
 const SYNC_CONFIG={
-  API_URL:'https://script.google.com/macros/s/AKfycbyhvav2aPv6xf8Ijy1Qp-stL1hK2VBp5sEib2N-Zo658vr-qdIEEzuH_frpvZg7sd8l/exec',
-  TOKEN:'fn5759838697R2202'
+  API_URL:'https://script.google.com/macros/s/AKfycbyhvav2aPv6xf8Ijy1Qp-stL1hK2VBp5sEib2N-Zo658vr-qdIEEzuH_frpvZg7sd8l/exec'
 };
 
 // ── STATE ──
@@ -380,6 +389,33 @@ let sNota='',sPaso='',sFecha='',sResumen='',srol='';
 let dragId=null,touchDrag=null,touchTimer=null;
 let msgTxt=null,sugTxt=null;
 let syncStatus='inicial',syncTimer=null;
+
+// La clave no va en el código: se escribe una vez en cada equipo y se queda ahí.
+const KEY_LS='profit_crm_key';
+function crmKey(){return localStorage.getItem(KEY_LS)||'';}
+function showGate(msg){
+  setSyncUI('sinclave');
+  document.getElementById('gate-msg').textContent=msg||'';
+  document.getElementById('gate').style.display='flex';
+  setTimeout(()=>document.getElementById('gate-key').focus(),50);
+}
+async function submitGate(ev){
+  ev.preventDefault();
+  const inp=document.getElementById('gate-key'),btn=document.getElementById('gate-btn'),msg=document.getElementById('gate-msg');
+  const k=inp.value.trim();if(!k)return;
+  btn.disabled=true;msg.textContent='Revisando…';
+  try{
+    const r=await fetch(`${SYNC_CONFIG.API_URL}?token=${encodeURIComponent(k)}`);
+    const j=await r.json();
+    if(!j.ok){msg.textContent='Esa clave no es correcta.';return;}
+    localStorage.setItem(KEY_LS,k);inp.value='';
+    document.getElementById('gate').style.display='none';
+    deviceName();loadDB();
+  }catch(err){msg.textContent='No hay conexión. Intenta de nuevo.';}
+  finally{btn.disabled=false;}
+}
+function esClaveMala(j){return !j.ok&&/token/i.test(j.error||'');}
+function claveRechazada(){localStorage.removeItem(KEY_LS);showGate('La clave cambió. Escribe la nueva.');}
 
 function deviceName(){
   let n=localStorage.getItem('profit_crm_device');
@@ -410,24 +446,26 @@ function syncConfigured(){return SYNC_CONFIG.API_URL&&SYNC_CONFIG.API_URL.indexO
 function setSyncUI(status,extra){
   syncStatus=status;
   const el=document.getElementById('sync-pill');if(!el)return;
-  const map={inicial:{t:'⏳ Cargando…',c:'#9CA3AF'},ok:{t:'🟢 Sincronizado',c:'#059669'},guardando:{t:'🟡 Guardando…',c:'#D97706'},error:{t:'🔴 Sin conexión — guardado local',c:'#DC2626'},sinconfig:{t:'⚪ Sin sincronización',c:'#6B7280'}};
+  const map={inicial:{t:'⏳ Cargando…',c:'#9CA3AF'},ok:{t:'🟢 Sincronizado',c:'#059669'},guardando:{t:'🟡 Guardando…',c:'#D97706'},error:{t:'🔴 Sin conexión — guardado local',c:'#DC2626'},sinconfig:{t:'⚪ Sin sincronización',c:'#6B7280'},sinclave:{t:'🔒 Falta la clave',c:'#DC2626'}};
   const m=map[status]||map.inicial;
   el.style.color=m.c;el.textContent=m.t+(extra?' · '+extra:'');
 }
 
 async function loadDB(){
+  if(syncConfigured()&&!crmKey()){db={contacts:[],actividades:[],seguimientos:[]};showGate();return;}
   db=loadLocal();nav(V);
   if(!syncConfigured()){setSyncUI('sinconfig');return;}
   setSyncUI('inicial');
   try{
-    const r=await fetch(`${SYNC_CONFIG.API_URL}?token=${encodeURIComponent(SYNC_CONFIG.TOKEN)}`);
+    const r=await fetch(`${SYNC_CONFIG.API_URL}?token=${encodeURIComponent(crmKey())}`);
     const j=await r.json();
+    if(esClaveMala(j)){claveRechazada();return;}
     if(!j.ok)throw new Error(j.error||'error de token');
     const remote=JSON.parse(j.db);
     remote.contacts=(remote.contacts||[]).map(migrate);
     remote.actividades=remote.actividades||[];remote.seguimientos=remote.seguimientos||[];
     const pend=localStorage.getItem('profit_crm_pending')==='1';
-    if(pend){await pushToCloud();}
+    if(pend){await pushToCloud();if(!crmKey())return;}
     else{db=remote;saveLocal();}
     setSyncUI('ok','hace un momento');
   }catch(err){setSyncUI('error','usando copia local');}
@@ -438,8 +476,9 @@ async function pushToCloud(){
   if(!syncConfigured())return;
   setSyncUI('guardando');
   try{
-    const r=await fetch(SYNC_CONFIG.API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({token:SYNC_CONFIG.TOKEN,client:deviceName(),db})});
+    const r=await fetch(SYNC_CONFIG.API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({token:crmKey(),client:deviceName(),db})});
     const j=await r.json();
+    if(esClaveMala(j)){localStorage.setItem('profit_crm_pending','1');claveRechazada();return;}
     if(!j.ok)throw new Error(j.error||'error al guardar');
     localStorage.setItem('profit_crm_pending','0');
     setSyncUI('ok','hace un momento');
@@ -1262,7 +1301,8 @@ function guardarNuevo(){
 document.getElementById('modal-c').addEventListener('click',ev=>{if(ev.target===ev.currentTarget)closeC();});
 document.getElementById('modal-n').addEventListener('click',ev=>{if(ev.target===ev.currentTarget)closeN();});
 
-deviceName();loadDB();
+if(crmKey())deviceName();
+loadDB();
 </script>
 </body>
 </html>
