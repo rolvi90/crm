@@ -446,7 +446,7 @@ function syncConfigured(){return SYNC_CONFIG.API_URL&&SYNC_CONFIG.API_URL.indexO
 function setSyncUI(status,extra){
   syncStatus=status;
   const el=document.getElementById('sync-pill');if(!el)return;
-  const map={inicial:{t:'⏳ Cargando…',c:'#9CA3AF'},ok:{t:'🟢 Sincronizado',c:'#059669'},guardando:{t:'🟡 Guardando…',c:'#D97706'},error:{t:'🔴 Sin conexión — guardado local',c:'#DC2626'},sinconfig:{t:'⚪ Sin sincronización',c:'#6B7280'},sinclave:{t:'🔒 Falta la clave',c:'#DC2626'}};
+  const map={inicial:{t:'⏳ Cargando…',c:'#9CA3AF'},ok:{t:'🟢 Sincronizado',c:'#059669'},guardando:{t:'🟡 Guardando…',c:'#D97706'},error:{t:'🔴 Sin conexión — guardado local',c:'#DC2626'},sinconfig:{t:'⚪ Sin sincronización',c:'#6B7280'},nube:{t:'🔴 No se guardó en la nube — sigue en este aparato',c:'#DC2626'},conflicto:{t:'🟠 La nube tiene datos que faltan aquí — no se subió nada',c:'#D97706'},sinclave:{t:'🔒 Falta la clave',c:'#DC2626'}};
   const m=map[status]||map.inicial;
   el.style.color=m.c;el.textContent=m.t+(extra?' · '+extra:'');
 }
@@ -465,24 +465,40 @@ async function loadDB(){
     remote.contacts=(remote.contacts||[]).map(migrate);
     remote.actividades=remote.actividades||[];remote.seguimientos=remote.seguimientos||[];
     const pend=localStorage.getItem('profit_crm_pending')==='1';
-    if(pend){await pushToCloud();if(!crmKey())return;}
+    if(pend){
+      syncBloqueado=faltaAlgo(remote,db);
+      if(syncBloqueado){setSyncUI('conflicto');nav(V);return;}
+      const guardado=await pushToCloud();
+      if(!crmKey())return;
+      if(!guardado){nav(V);return;}
+    }
     else{db=remote;saveLocal();}
     setSyncUI('ok','hace un momento');
   }catch(err){setSyncUI('error','usando copia local');}
   nav(V);
 }
 
+// ¿La nube tiene registros que este aparato no tiene? Entonces no se sobrescribe.
+let syncBloqueado=false;
+function faltaAlgo(nube,local){
+  const id=x=>x.id+'|'+(x.nombre||x.contacto||'').trim().toLowerCase();
+  const falta=(a,b,f)=>{const s=new Set(b.map(f));return a.some(x=>!s.has(f(x)));};
+  return falta(nube.contacts,local.contacts,id)||falta(nube.actividades,local.actividades,x=>String(x.id))||falta(nube.seguimientos,local.seguimientos,x=>String(x.id));
+}
+
+// Devuelve true solo si la nube confirmó que guardó.
 async function pushToCloud(){
-  if(!syncConfigured())return;
+  if(!syncConfigured())return false;
+  if(syncBloqueado){setSyncUI('conflicto');return false;}
   setSyncUI('guardando');
   try{
     const r=await fetch(SYNC_CONFIG.API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({token:crmKey(),client:deviceName(),db})});
     const j=await r.json();
-    if(esClaveMala(j)){localStorage.setItem('profit_crm_pending','1');claveRechazada();return;}
-    if(!j.ok)throw new Error(j.error||'error al guardar');
+    if(esClaveMala(j)){localStorage.setItem('profit_crm_pending','1');claveRechazada();return false;}
+    if(!j.ok){localStorage.setItem('profit_crm_pending','1');console.error('CRM:',j.error);setSyncUI('nube');return false;}
     localStorage.setItem('profit_crm_pending','0');
-    setSyncUI('ok','hace un momento');
-  }catch(err){localStorage.setItem('profit_crm_pending','1');setSyncUI('error','se reintentará solo');}
+    setSyncUI('ok','hace un momento');return true;
+  }catch(err){localStorage.setItem('profit_crm_pending','1');setSyncUI('error','se reintentará solo');return false;}
 }
 
 function saveDB(){
