@@ -243,7 +243,7 @@ td{padding:10px 14px;font-size:13px;white-space:nowrap}
     <div class="ni" data-view="baja" onclick="nav('baja')" style="margin-top:16px;border-top:1px solid var(--bd);padding-top:10px"><span class="ni-ic">🚫</span> Dados de baja</div>
   </div>
   <div style="padding:8px 16px;border-top:1px solid var(--bd);display:flex;align-items:center;justify-content:space-between;gap:8px">
-    <span id="sync-pill" style="font-size:10.5px;font-weight:600;line-height:1.3">⏳ Cargando…</span>
+    <span id="sync-pill" onclick="if(syncBloqueado)abrirRevision()" style="font-size:10.5px;font-weight:600;line-height:1.3">⏳ Cargando…</span>
     <button onclick="syncNow()" title="Sincronizar ahora" style="border:none;background:none;cursor:pointer;font-size:13px;color:var(--mu)">🔄</button>
   </div>
   <div class="sb-user">
@@ -287,6 +287,16 @@ td{padding:10px 14px;font-size:13px;white-space:nowrap}
     <div id="gate-msg" role="alert" style="min-height:20px;font-size:13px;color:#DC2626;margin:8px 0"></div>
     <button id="gate-btn" type="submit" style="width:100%;padding:12px;font-size:16px;font-weight:600;color:#fff;background:#0090B0;border:0;border-radius:10px">Entrar</button>
   </form>
+</div>
+<div id="rev" role="dialog" aria-modal="true" aria-labelledby="rev-t" style="display:none;position:fixed;inset:0;z-index:9000;background:rgba(15,23,42,.5);align-items:center;justify-content:center;padding:16px">
+  <div style="background:#fff;border-radius:14px;width:100%;max-width:640px;max-height:90vh;display:flex;flex-direction:column">
+    <h2 id="rev-t" style="margin:0;padding:18px 20px 6px;font-size:18px">Este aparato y la nube no coinciden</h2>
+    <div id="rev-body" style="padding:0 20px 12px;overflow:auto;font-size:14px;line-height:1.45"></div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:12px 20px;border-top:1px solid #E5E7EB">
+      <button class="btn btn-se" onclick="cerrarRevision()">Cerrar</button>
+      <button class="btn btn-pr" id="rev-ok" onclick="ponerAlDia()">Poner al día este aparato</button>
+    </div>
+  </div>
 </div>
 <div class="mo" id="modal-n">
   <div class="modal">
@@ -446,9 +456,9 @@ function syncConfigured(){return SYNC_CONFIG.API_URL&&SYNC_CONFIG.API_URL.indexO
 function setSyncUI(status,extra){
   syncStatus=status;
   const el=document.getElementById('sync-pill');if(!el)return;
-  const map={inicial:{t:'⏳ Cargando…',c:'#9CA3AF'},ok:{t:'🟢 Sincronizado',c:'#059669'},guardando:{t:'🟡 Guardando…',c:'#D97706'},error:{t:'🔴 Sin conexión — guardado local',c:'#DC2626'},sinconfig:{t:'⚪ Sin sincronización',c:'#6B7280'},nube:{t:'🔴 No se guardó en la nube — sigue en este aparato',c:'#DC2626'},conflicto:{t:'🟠 La nube tiene datos que faltan aquí — no se subió nada',c:'#D97706'},sinclave:{t:'🔒 Falta la clave',c:'#DC2626'}};
+  const map={inicial:{t:'⏳ Cargando…',c:'#9CA3AF'},ok:{t:'🟢 Sincronizado',c:'#059669'},guardando:{t:'🟡 Guardando…',c:'#D97706'},error:{t:'🔴 Sin conexión — guardado local',c:'#DC2626'},sinconfig:{t:'⚪ Sin sincronización',c:'#6B7280'},nube:{t:'🔴 No se guardó en la nube — sigue en este aparato',c:'#DC2626'},conflicto:{t:'🟠 La nube tiene datos que faltan aquí — no se subió nada. Toca aquí para revisar',c:'#D97706'},sinclave:{t:'🔒 Falta la clave',c:'#DC2626'}};
   const m=map[status]||map.inicial;
-  el.style.color=m.c;el.textContent=m.t+(extra?' · '+extra:'');
+  el.style.color=m.c;el.style.cursor=status==='conflicto'?'pointer':'';el.style.textDecoration=status==='conflicto'?'underline':'';el.textContent=m.t+(extra?' · '+extra:'');
 }
 
 async function loadDB(){
@@ -467,7 +477,7 @@ async function loadDB(){
     const pend=localStorage.getItem('profit_crm_pending')==='1';
     if(pend){
       syncBloqueado=faltaAlgo(remote,db);
-      if(syncBloqueado){setSyncUI('conflicto');nav(V);return;}
+      if(syncBloqueado){nubeRev=remote;setSyncUI('conflicto');nav(V);return;}
       const guardado=await pushToCloud();
       if(!crmKey())return;
       if(!guardado){nav(V);return;}
@@ -484,6 +494,89 @@ function faltaAlgo(nube,local){
   const id=x=>x.id+'|'+(x.nombre||x.contacto||'').trim().toLowerCase();
   const falta=(a,b,f)=>{const s=new Set(b.map(f));return a.some(x=>!s.has(f(x)));};
   return falta(nube.contacts,local.contacts,id)||falta(nube.actividades,local.actividades,x=>String(x.id))||falta(nube.seguimientos,local.seguimientos,x=>String(x.id));
+}
+
+// ── REVISIÓN: qué tiene de diferente este aparato y cómo ponerlo al día ──
+let nubeRev=null;
+const NOM_CAMPO={nombre:'Nombre',email:'Correo',tel:'Teléfono',contacto2:'Otro contacto',empresa:'Empresa',cargo:'Puesto',etapa:'Etapa',temperatura:'Temperatura',proyecto:'Proyecto',valor:'Valor',proxContacto:'Próximo contacto',fuente:'Fuente',productos:'Servicios',activo:'Activo',fechaNacimiento:'Cumpleaños',notas:'Notas',tipo:'Tipo',rolRel:'Rol',dedica:'A qué se dedica',detallePersonal:'Detalles',planContacto:'Plan de contacto',memoria:'Memoria',fecha:'Fecha',motivo:'Motivo',completado:'Completado',proximoPaso:'Próximo paso',fechaSeg:'Fecha de seguimiento',resumen:'Resumen',contacto:'Contacto',contactoId:'Contacto',origen:'Origen'};
+const mismoNombre=(a,b)=>(a.nombre||'').trim().toLowerCase()===(b.nombre||'').trim().toLowerCase();
+function txtCampo(v){
+  if(v===true)return'sí';if(v===false)return'no';
+  if(Array.isArray(v))return v.map(x=>typeof x==='object'?(x.texto||x.nota||JSON.stringify(x)):x).join(', ')||'(vacío)';
+  if(v&&typeof v==='object')return JSON.stringify(v);
+  return v===undefined||v===null||v===''?'(vacío)':String(v);
+}
+function compararNube(nube,local){
+  const d={solo:{},faltan:{},cambios:[]};
+  for(const k of ['contacts','actividades','seguimientos']){
+    // Dos contactos con el mismo número y distinto nombre son personas distintas.
+    const par=(x,lista)=>lista.find(y=>String(y.id)===String(x.id)&&(k!=='contacts'||mismoNombre(x,y)));
+    d.solo[k]=local[k].filter(x=>!par(x,nube[k]));
+    d.faltan[k]=nube[k].filter(x=>!par(x,local[k]));
+    for(const x of local[k]){
+      const y=par(x,nube[k]);if(!y)continue;
+      const campos=[...new Set([...Object.keys(x),...Object.keys(y)])].filter(c=>txtCampo(x[c])!==txtCampo(y[c]));
+      if(campos.length)d.cambios.push({k,x,y,campos});
+    }
+  }
+  return d;
+}
+// La nube manda; con "conservar" se suma lo que solo existe en este aparato.
+function unirConNube(nube,local,conservar){
+  const out=JSON.parse(JSON.stringify(nube));
+  if(!conservar)return out;
+  const d=compararNube(nube,local),nuevoId={};
+  let max=Math.max(0,...out.contacts.map(c=>Number(c.id)||0));
+  for(const c of d.solo.contacts){
+    const n=JSON.parse(JSON.stringify(c));
+    if(out.contacts.some(y=>String(y.id)===String(n.id))){n.id=++max;nuevoId[c.id]=n.id;}
+    else max=Math.max(max,Number(n.id)||0);
+    out.contacts.push(n);
+  }
+  for(const k of ['actividades','seguimientos'])for(const x of d.solo[k]){
+    const n=JSON.parse(JSON.stringify(x));
+    if(nuevoId[n.contactoId]!==undefined)n.contactoId=nuevoId[n.contactoId];
+    out[k].push(n);
+  }
+  return out;
+}
+function abrirRevision(){
+  if(!nubeRev)return;
+  const d=compararNube(nubeRev,db),K=['contacts','actividades','seguimientos'];
+  const nom=(k,x)=>k==='contacts'?e(x.nombre):`${k==='actividades'?'Actividad':'Seguimiento'} de ${e(x.contacto||'sin nombre')}, ${e(x.fecha||'sin fecha')}${x.notas||x.motivo||x.resumen?': '+e(x.notas||x.motivo||x.resumen):''}`;
+  const lista=o=>K.flatMap(k=>o[k].map(x=>`<li>${nom(k,x)}</li>`)).join('');
+  const sec=(t,h)=>`<h3 style="font-size:14px;margin:16px 0 4px">${t}</h3><ul style="margin:0;padding-left:20px">${h}</ul>`;
+  const nSolo=K.reduce((n,k)=>n+d.solo[k].length,0),nFaltan=K.reduce((n,k)=>n+d.faltan[k].length,0);
+  document.getElementById('rev-body').innerHTML=
+    (nSolo?sec(`Solo está en este aparato (${nSolo})`,lista(d.solo))+`<label style="display:flex;gap:8px;align-items:flex-start;margin:10px 0;padding:10px;background:#FEF3C7;border-radius:8px"><input type="checkbox" id="rev-keep" checked style="margin-top:3px"><span>Conservarlo y subirlo a la nube. Si lo borré a propósito en otro aparato, quito la palomita.</span></label>`:'<p>No hay nada que esté solo en este aparato.</p>')
+    +(d.cambios.length?sec(`Con datos distintos (${d.cambios.length}): se queda lo de la nube`,d.cambios.map(({k,x,y,campos})=>`<li style="margin-bottom:6px"><b>${nom(k,x)}</b>${campos.map(c=>`<div>${e(NOM_CAMPO[c]||c)}: aquí «${e(txtCampo(x[c]))}» · nube «${e(txtCampo(y[c]))}»</div>`).join('')}</li>`).join('')):'')
+    +(nFaltan?sec(`Falta en este aparato (${nFaltan}): se va a agregar`,lista(d.faltan)):'')
+    +'<p style="color:#6B7280">Antes de cambiar algo se guarda una copia de lo que tiene este aparato.</p><div id="rev-msg" role="alert" style="color:#DC2626"></div>';
+  document.getElementById('rev').style.display='flex';
+}
+function cerrarRevision(){document.getElementById('rev').style.display='none';}
+async function ponerAlDia(){
+  const btn=document.getElementById('rev-ok'),msg=document.getElementById('rev-msg'),keep=document.getElementById('rev-keep');
+  btn.disabled=true;msg.textContent='';
+  try{
+    const r=await fetch(`${SYNC_CONFIG.API_URL}?token=${encodeURIComponent(crmKey())}`);
+    const j=await r.json();
+    if(!j.ok)throw new Error(j.error||'sin respuesta');
+    const nube=JSON.parse(j.db);
+    nube.contacts=(nube.contacts||[]).map(migrate);nube.actividades=nube.actividades||[];nube.seguimientos=nube.seguimientos||[];
+    if(JSON.stringify(nube)!==JSON.stringify(nubeRev)){nubeRev=nube;abrirRevision();document.getElementById('rev-msg').textContent='La nube cambió mientras revisabas. Mira la lista otra vez.';return;}
+    const copia=JSON.stringify(db),llave='respaldo_crm_'+new Date().toISOString().replace(/[:.]/g,'-');
+    localStorage.setItem(llave,copia);
+    if(localStorage.getItem(llave)!==copia)throw new Error('no se pudo guardar la copia');
+    const sumar=!!(keep&&keep.checked);
+    db=unirConNube(nube,db,sumar);saveLocal();
+    syncBloqueado=false;nubeRev=null;
+    localStorage.setItem('profit_crm_pending',sumar?'1':'0');
+    cerrarRevision();nav(V);
+    if(sumar){if(await pushToCloud())showToast('Al día y guardado en la nube ✓');}
+    else{setSyncUI('ok','hace un momento');showToast('Este aparato ya está al día ✓');}
+  }catch(err){msg.textContent='No se cambió nada: '+(err.message||'no hay conexión')+'. Intenta de nuevo.';}
+  finally{btn.disabled=false;}
 }
 
 // Devuelve true solo si la nube confirmó que guardó.
